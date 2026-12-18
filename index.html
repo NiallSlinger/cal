@@ -935,7 +935,7 @@
             <!-- Left Pane: Calendar Views -->
             <div style="flex: 1 1 65%; display: flex; flex-direction: column; border-right: 1px solid #ffffff; overflow: hidden; min-width: 0;">
                 
-                <!-- Category Legend Bar (ID ADDED HERE) -->
+                <!-- Category Legend Bar -->
                 <div class="category-bar" id="category-filter-bar">
                     <div class="cat-chip active-filter" data-cat="all" onclick="setCategoryFilter('all')">
                         <span class="cat-dot" style="background:#fff;"></span><span>all</span>
@@ -1171,12 +1171,9 @@
     <div id="toast-msg"></div>
 
     <!-- =========================================================================
-         5. APPLICATION LOGIC, WEB CRYPTO E2E ENGINE & GITHUB GIST SYNC
+         5. APPLICATION LOGIC, WEB CRYPTO E2E ENGINE & MANUAL GITHUB GIST SYNC
          ========================================================================= -->
     <script>
-        // ---------------------------------------------------------------------
-        // CATEGORIES DEFINITION (Terminal High-Contrast Colors)
-        // ---------------------------------------------------------------------
         const CATEGORIES = [
             { id: 'uni',      label: 'uni / work',     color: '#00ff66' },
             { id: 'personal', label: 'personal',       color: '#00d4ff' },
@@ -1191,16 +1188,12 @@
         const STORAGE_KEY_GIST = 'slinger_gh_gist_id';
         const STORAGE_KEY_CACHE = 'slinger_encrypted_cache';
 
-        // ---------------------------------------------------------------------
-        // APPLICATION & IN-MEMORY CRYPTO STATE
-        // ---------------------------------------------------------------------
-        let currentView = 'month'; // 'month' | 'week' | 'day'
+        let currentView = 'month';
         let todayStr = formatDate(new Date());
         let selectedDateStr = todayStr;
         let viewAnchorDate = new Date();
         let activeCategoryFilter = 'all';
 
-        // Decrypted in-memory state (cleared on [lock])
         let events = [];
         let notebooks = {};
         let sessionMasterPassword = null;
@@ -1209,16 +1202,12 @@
 
         let storageMode = 'gist'; // 'gist' | 'local'
         let noteSaveTimer = null;
-        let gistPushTimer = null;
         let isSyncing = false;
+        let hasUnsyncedChanges = false;
 
-        // ---------------------------------------------------------------------
-        // INITIALIZATION
-        // ---------------------------------------------------------------------
         window.addEventListener('DOMContentLoaded', () => {
             initCategoryUI();
 
-            // Event delegation backup for lock-screen tabs
             document.querySelectorAll('.auth-tab').forEach(btn => {
                 btn.addEventListener('click', () => {
                     const targetTab = btn.getAttribute('data-tab');
@@ -1239,22 +1228,17 @@
                 document.getElementById('auth-mode-badge').textContent = '[NEW VAULT SETUP]';
             }
 
-            // Notebook auto-save listener
             const textarea = document.getElementById('notebook-textarea');
             textarea.addEventListener('input', () => {
                 updateNoteStats();
-                setSyncBadge('saving', '[encrypting & pushing...]');
-                document.getElementById('note-save-state').textContent = 'status: typing...';
+                document.getElementById('note-save-state').textContent = 'status: editing...';
                 clearTimeout(noteSaveTimer);
                 noteSaveTimer = setTimeout(() => {
                     saveCurrentNotebook();
-                }, 500);
+                }, 300);
             });
         });
 
-        // ---------------------------------------------------------------------
-        // WEB CRYPTO API: PBKDF2 KEY DERIVATION + AES-GCM-256 ENCRYPTION
-        // ---------------------------------------------------------------------
         function bufToBase64(buffer) {
             const bytes = new Uint8Array(buffer);
             let binary = '';
@@ -1342,9 +1326,6 @@
             }
         }
 
-        // ---------------------------------------------------------------------
-        // GITHUB REST API: PRIVATE GIST STORAGE
-        // ---------------------------------------------------------------------
         async function githubRequest(url, method, pat, bodyObj = null) {
             const headers = {
                 'Accept': 'application/vnd.github+json',
@@ -1387,7 +1368,6 @@
             const data = await githubRequest(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, 'GET', pat);
             const fileObj = data.files && data.files[VAULT_FILENAME];
             if (!fileObj) {
-                // Fallback: grab the first file in the gist if renamed
                 const firstKey = data.files ? Object.keys(data.files)[0] : null;
                 if (!firstKey) throw new Error(`Gist ${gistId} contains no vault files.`);
                 if (data.files[firstKey].truncated && data.files[firstKey].raw_url) {
@@ -1413,9 +1393,6 @@
             });
         }
 
-        // ---------------------------------------------------------------------
-        // AUTH SCREEN HANDLERS (UNLOCK, SETUP, LOCAL DEMO)
-        // ---------------------------------------------------------------------
         window.switchAuthTab = function(tab) {
             document.getElementById('tab-gist-unlock').classList.toggle('active', tab === 'unlock');
             document.getElementById('tab-gist-setup').classList.toggle('active', tab === 'setup');
@@ -1457,6 +1434,7 @@
                 sessionPat = pat;
                 sessionGistId = gistId;
                 storageMode = 'gist';
+                hasUnsyncedChanges = false;
                 events = Array.isArray(decryptedData.events) ? decryptedData.events : [];
                 notebooks = decryptedData.notebooks && typeof decryptedData.notebooks === 'object' ? decryptedData.notebooks : {};
 
@@ -1477,7 +1455,6 @@
 
             try {
                 if (gistId) {
-                    // Connect to existing Gist from another device
                     showStatusBanner('setup-status-msg', 'connecting to existing private gist & decrypting...', false);
                     const encryptedEnvelope = await fetchPrivateGistVault(pat, gistId);
                     const decryptedData = await decryptVaultPayload(encryptedEnvelope, password);
@@ -1486,12 +1463,11 @@
                     notebooks = decryptedData.notebooks && typeof decryptedData.notebooks === 'object' ? decryptedData.notebooks : {};
                     localStorage.setItem(STORAGE_KEY_CACHE, encryptedEnvelope);
                 } else {
-                    // Create brand-new encrypted Private Gist
                     showStatusBanner('setup-status-msg', 'generating AES-256 vault & creating private GitHub Gist...', false);
                     events = getSeedSampleEvents();
                     notebooks = {
                         [todayStr]: {
-                            content: `## daily terminal log // ${todayStr}\n- [ ] review calendar & schedule\n- [ ] check daily notes\n\n> encrypted end-to-end with AES-GCM-256 and synced via private GitHub Gist.`,
+                            content: `## daily terminal log // ${todayStr}\n- [ ] review calendar & schedule\n- [ ] check daily notes\n\n> encrypted end-to-end with AES-GCM-256; sync manually via [sync gist].`,
                             updatedAt: Date.now()
                         }
                     };
@@ -1507,6 +1483,7 @@
                 sessionPat = pat;
                 sessionGistId = gistId;
                 storageMode = 'gist';
+                hasUnsyncedChanges = false;
 
                 unlockAppUI();
                 showToast('E2E Gist vault active');
@@ -1539,17 +1516,18 @@
             }
 
             storageMode = 'local';
+            hasUnsyncedChanges = false;
             loadLocalData();
             unlockAppUI();
         };
 
         window.lockSession = function() {
-            // Wipe decrypted data & keys from RAM
             events = [];
             notebooks = {};
             sessionMasterPassword = null;
             sessionPat = null;
             sessionGistId = null;
+            hasUnsyncedChanges = false;
 
             document.getElementById('notebook-textarea').value = '';
             document.getElementById('unlock-password').value = '';
@@ -1573,16 +1551,29 @@
             document.getElementById('auth-screen').style.display = 'none';
             document.getElementById('app-shell').style.display = 'flex';
 
+            const syncBtn = document.getElementById('btn-sync-now');
             if (storageMode === 'gist') {
-                setSyncBadge('synced', '[synced // gist]');
-                document.getElementById('btn-sync-now').style.display = 'inline-block';
+                syncBtn.style.display = 'inline-block';
+                updateSyncBadgeState();
             } else {
                 setSyncBadge('offline', '[offline // local]');
-                document.getElementById('btn-sync-now').style.display = 'none';
+                syncBtn.style.display = 'none';
             }
 
             selectDate(selectedDateStr);
             renderCalendar();
+        }
+
+        function updateSyncBadgeState() {
+            const btn = document.getElementById('btn-sync-now');
+            if (storageMode !== 'gist') return;
+            if (hasUnsyncedChanges) {
+                setSyncBadge('offline', '[unsynced // gist]');
+                btn.className = 'btn-accent';
+            } else {
+                setSyncBadge('synced', '[synced // gist]');
+                btn.className = 'btn-dim';
+            }
         }
 
         function showStatusBanner(elId, msg, isError) {
@@ -1593,8 +1584,18 @@
         }
 
         // ---------------------------------------------------------------------
-        // SYNC PIPELINE (DEBOUNCED ENCRYPT & PUSH + MANUAL SYNC)
+        // SYNC PIPELINE (MANUAL GIST ONLY; NO AUTO-PUSH ON EDIT)
         // ---------------------------------------------------------------------
+        async function cacheEncryptedLocalCopy() {
+            if (!sessionMasterPassword) return;
+            try {
+                const encryptedEnvelope = await encryptVaultPayload({ events, notebooks }, sessionMasterPassword);
+                localStorage.setItem(STORAGE_KEY_CACHE, encryptedEnvelope);
+            } catch (err) {
+                console.warn('Local cache encrypt failed:', err);
+            }
+        }
+
         function scheduleVaultSync() {
             if (storageMode === 'local') {
                 persistLocalData();
@@ -1602,11 +1603,9 @@
                 return;
             }
 
-            setSyncBadge('saving', '[encrypting & pushing...]');
-            clearTimeout(gistPushTimer);
-            gistPushTimer = setTimeout(() => {
-                pushEncryptedVaultToGist();
-            }, 600);
+            hasUnsyncedChanges = true;
+            cacheEncryptedLocalCopy();
+            updateSyncBadgeState();
         }
 
         async function pushEncryptedVaultToGist() {
@@ -1619,7 +1618,9 @@
                 const encryptedEnvelope = await encryptVaultPayload({ events, notebooks }, sessionMasterPassword);
                 localStorage.setItem(STORAGE_KEY_CACHE, encryptedEnvelope);
                 await patchPrivateGistVault(sessionPat, sessionGistId, encryptedEnvelope);
-                setSyncBadge('synced', '[synced // gist]');
+                hasUnsyncedChanges = false;
+                updateSyncBadgeState();
+                showToast('pushed encrypted vault to private gist');
             } catch (err) {
                 console.error('Gist push error:', err);
                 setSyncBadge('error', '[sync error]');
@@ -1633,6 +1634,18 @@
             if (storageMode !== 'gist' || !sessionMasterPassword || !sessionPat || !sessionGistId) return;
             if (isSyncing) return;
 
+            // Flush any pending 300ms notebook edit before syncing
+            if (noteSaveTimer) {
+                clearTimeout(noteSaveTimer);
+                noteSaveTimer = null;
+                saveCurrentNotebook();
+            }
+
+            if (hasUnsyncedChanges) {
+                await pushEncryptedVaultToGist();
+                return;
+            }
+
             isSyncing = true;
             setSyncBadge('saving', '[pulling & decrypting...]');
             try {
@@ -1642,11 +1655,12 @@
                 events = Array.isArray(remoteData.events) ? remoteData.events : [];
                 notebooks = remoteData.notebooks && typeof remoteData.notebooks === 'object' ? remoteData.notebooks : {};
                 localStorage.setItem(STORAGE_KEY_CACHE, remoteEnvelope);
+                hasUnsyncedChanges = false;
 
                 loadNotebookForSelectedDate();
                 renderCalendar();
-                setSyncBadge('synced', '[synced // gist]');
-                showToast('synced latest state from private gist');
+                updateSyncBadgeState();
+                showToast('pulled latest state from private gist');
             } catch (err) {
                 setSyncBadge('error', '[sync error]');
                 showToast('sync failed: ' + err.message, true);
@@ -1695,15 +1709,11 @@
             ];
         }
 
-        // ---------------------------------------------------------------------
-        // CATEGORY UI & FILTERING
-        // ---------------------------------------------------------------------
         function initCategoryUI() {
             const filterBar = document.getElementById('category-filter-bar');
             const selectEl = document.getElementById('ev-category');
 
             CATEGORIES.forEach(cat => {
-                // Filter Chip
                 const chip = document.createElement('div');
                 chip.className = 'cat-chip';
                 chip.dataset.cat = cat.id;
@@ -1711,7 +1721,6 @@
                 chip.innerHTML = `<span class="cat-dot" style="background:${cat.color};"></span><span>${cat.label}</span>`;
                 filterBar.appendChild(chip);
 
-                // Modal Dropdown Option
                 const opt = document.createElement('option');
                 opt.value = cat.id;
                 opt.textContent = cat.label;
@@ -1732,9 +1741,6 @@
             return found ? found.color : '#ffffff';
         }
 
-        // ---------------------------------------------------------------------
-        // DATE & RECURRENCE ENGINE
-        // ---------------------------------------------------------------------
         function formatDate(d) {
             const y = d.getFullYear();
             const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -1753,7 +1759,6 @@
             return d;
         }
 
-        // Evaluates whether a base event occurs on targetDateStr ("YYYY-MM-DD")
         function occursOnDate(ev, targetDateStr) {
             if (activeCategoryFilter !== 'all' && ev.category !== activeCategoryFilter) {
                 return false;
@@ -1769,21 +1774,11 @@
             const target = parseDate(targetDateStr);
             const diffDays = Math.round((target - start) / (1000 * 60 * 60 * 24));
 
-            if (repeat === 'daily') {
-                return diffDays >= 0;
-            }
-            if (repeat === 'weekly') {
-                return diffDays >= 0 && diffDays % 7 === 0;
-            }
-            if (repeat === 'biweekly') {
-                return diffDays >= 0 && diffDays % 14 === 0;
-            }
-            if (repeat === 'monthly') {
-                return target.getDate() === start.getDate();
-            }
-            if (repeat === 'yearly') {
-                return target.getMonth() === start.getMonth() && target.getDate() === start.getDate();
-            }
+            if (repeat === 'daily') return diffDays >= 0;
+            if (repeat === 'weekly') return diffDays >= 0 && diffDays % 7 === 0;
+            if (repeat === 'biweekly') return diffDays >= 0 && diffDays % 14 === 0;
+            if (repeat === 'monthly') return target.getDate() === start.getDate();
+            if (repeat === 'yearly') return target.getMonth() === start.getMonth() && target.getDate() === start.getDate();
             return false;
         }
 
@@ -1797,9 +1792,6 @@
                 });
         }
 
-        // ---------------------------------------------------------------------
-        // NAVIGATION & VIEW SWITCHING
-        // ---------------------------------------------------------------------
         window.setView = function(view) {
             currentView = view;
             document.getElementById('btn-view-month').classList.toggle('active', view === 'month');
@@ -1860,9 +1852,6 @@
             }
         };
 
-        // ---------------------------------------------------------------------
-        // CALENDAR RENDERERS (MONTH, WEEK, DAY)
-        // ---------------------------------------------------------------------
         function renderCalendar() {
             const body = document.getElementById('calendar-body');
             const label = document.getElementById('period-label');
@@ -1891,11 +1880,10 @@
             return new Date(date.setDate(diff));
         }
 
-        // 1. MONTHLY GRID HTML
         function buildMonthHTML(year, month) {
             const firstOfMonth = new Date(year, month, 1);
             let startOffset = firstOfMonth.getDay() - 1;
-            if (startOffset < 0) startOffset = 6; // Monday-first grid
+            if (startOffset < 0) startOffset = 6;
 
             const gridStart = addDays(firstOfMonth, -startOffset);
             const weekdays = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
@@ -1944,7 +1932,6 @@
             return html;
         }
 
-        // 2. WEEKLY SCHEDULE HTML
         function buildWeekHTML(mondayDate) {
             const days = Array.from({ length: 7 }, (_, i) => addDays(mondayDate, i));
             const dayNames = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -1966,7 +1953,6 @@
                     }).join('')}
                 </div>
 
-                <!-- All-Day Row -->
                 <div class="week-allday-row">
                     <div style="padding:4px; font-size:10px; color:#777; text-align:right;">all-day</div>
                     ${days.map(d => {
@@ -1983,7 +1969,6 @@
                     }).join('')}
                 </div>
 
-                <!-- 24-Hour Timeline -->
                 <div class="week-grid-body">
                     <div class="time-gutter">
                         ${Array.from({ length: 24 }, (_, h) => `<div class="time-slot-label">${String(h).padStart(2, '0')}:00</div>`).join('')}
@@ -2018,7 +2003,6 @@
             return html;
         }
 
-        // 3. DAILY SCHEDULE HTML
         function buildDayHTML(dateStr) {
             const dayEvents = getEventsForDate(dateStr);
             const allDayEvents = dayEvents.filter(e => e.allDay);
@@ -2074,14 +2058,13 @@
             return html;
         }
 
-        // ---------------------------------------------------------------------
-        // DAILY NOTEBOOK LOGIC
-        // ---------------------------------------------------------------------
         function loadNotebookForSelectedDate() {
             const textarea = document.getElementById('notebook-textarea');
             const entry = notebooks[selectedDateStr];
             textarea.value = entry ? entry.content : '';
-            document.getElementById('note-save-state').textContent = entry ? 'status: synced' : 'status: empty page';
+            document.getElementById('note-save-state').textContent = entry
+                ? (hasUnsyncedChanges ? 'status: saved locally (unsynced)' : 'status: synced')
+                : 'status: empty page';
             updateNoteStats();
         }
 
@@ -2098,8 +2081,9 @@
                 };
             }
 
-            document.getElementById('note-save-state').textContent = 'status: saved';
             scheduleVaultSync();
+            document.getElementById('note-save-state').textContent =
+                storageMode === 'gist' ? 'status: saved locally (unsynced)' : 'status: saved';
             renderCalendar();
         }
 
@@ -2149,9 +2133,6 @@
             insertNoteSnippet(`[${hh}:${mm}] `);
         };
 
-        // ---------------------------------------------------------------------
-        // EVENT MODAL (CREATE / EDIT / DELETE)
-        // ---------------------------------------------------------------------
         window.openEventModal = function(dateStr = selectedDateStr, eventId = null, startTime = '09:00') {
             const modal = document.getElementById('event-modal');
             const delBtn = document.getElementById('btn-delete-event');
@@ -2235,7 +2216,7 @@
             scheduleVaultSync();
             renderCalendar();
             closeEventModal();
-            showToast(existingId ? 'entry updated' : 'entry added');
+            showToast(existingId ? 'entry updated (unsynced)' : 'entry added (unsynced)');
         };
 
         window.deleteCurrentEvent = function() {
@@ -2246,12 +2227,9 @@
             scheduleVaultSync();
             renderCalendar();
             closeEventModal();
-            showToast('entry deleted');
+            showToast('entry deleted (unsynced)');
         };
 
-        // ---------------------------------------------------------------------
-        // VAULT CONFIG MODAL & JSON BACKUP / RESTORE
-        // ---------------------------------------------------------------------
         window.openConfigModal = function() {
             document.getElementById('cfg-gist-id').value = sessionGistId || localStorage.getItem(STORAGE_KEY_GIST) || '';
             document.getElementById('cfg-pat').value = sessionPat || localStorage.getItem(STORAGE_KEY_PAT) || '';
@@ -2287,7 +2265,6 @@
                 sessionPat = newPat;
                 localStorage.setItem(STORAGE_KEY_PAT, newPat);
 
-                // If currently in local mode, upgrade to Gist mode by creating a new private Gist
                 if (storageMode !== 'gist' || !sessionGistId) {
                     if (!sessionMasterPassword) {
                         showToast('enter a new master password to encrypt your gist vault', true);
@@ -2299,11 +2276,12 @@
                         const newGistId = await createPrivateGistVault(newPat, encryptedEnvelope);
                         sessionGistId = newGistId;
                         storageMode = 'gist';
+                        hasUnsyncedChanges = false;
                         localStorage.setItem(STORAGE_KEY_GIST, newGistId);
                         localStorage.setItem(STORAGE_KEY_CACHE, encryptedEnvelope);
                         document.getElementById('cfg-gist-id').value = newGistId;
                         document.getElementById('btn-sync-now').style.display = 'inline-block';
-                        setSyncBadge('synced', '[synced // gist]');
+                        updateSyncBadgeState();
                         closeConfigModal();
                         showToast('upgraded to E2E private gist vault');
                         return;
@@ -2315,9 +2293,11 @@
             }
 
             closeConfigModal();
+            await cacheEncryptedLocalCopy();
             if (storageMode === 'gist') {
-                await pushEncryptedVaultToGist();
-                showToast('vault credentials updated & re-encrypted');
+                hasUnsyncedChanges = true;
+                updateSyncBadgeState();
+                showToast('credentials saved locally; click [sync gist] to push');
             } else {
                 showToast('local settings updated');
             }
@@ -2365,7 +2345,7 @@
                     scheduleVaultSync();
                     renderCalendar();
                     loadNotebookForSelectedDate();
-                    showToast('backup restored & encrypted');
+                    showToast('backup restored locally (unsynced)');
                 } catch (err) {
                     showToast('import error: ' + err.message, true);
                 }
@@ -2374,9 +2354,6 @@
             e.target.value = '';
         };
 
-        // ---------------------------------------------------------------------
-        // HELPERS
-        // ---------------------------------------------------------------------
         function setSyncBadge(state, text) {
             const el = document.getElementById('sync-status');
             el.textContent = text;
